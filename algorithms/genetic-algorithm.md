@@ -1,24 +1,27 @@
 # Genetic Algorithm (GA)
 
-The Genetic Algorithm in EvoSynth is a classic implementation of Darwinian evolution, adapted to operate exclusively on continuous $[0, 1]$ vectors.
+## Overview
 
-## Mechanics
+The Genetic Algorithm component simulates biological natural selection using chromosomes of continuous latent vectors $\mathbf{z} \in [0, 1]^d$.
 
-Because the search space is abstracted away by the [Universal Latent Space](../concepts/latent-space.md), the GA does not need specialized operators for integers or categoricals. 
+* **Implementation:** [`src/evosynth/optimizers/ga.py`](https://github.com/paarthureddy/EvoSynth/blob/main/src/evosynth/optimizers/ga.py) (constants in [`settings/optimizers.toml`](https://github.com/paarthureddy/EvoSynth/blob/main/settings/optimizers.toml))
+* **Primary Role:** Global exploration and escaping deceptive basins through stochastic genetic operators.
 
-### 1. Selection (Tournament)
-The GA selects parents using **Tournament Selection**. It picks $k = 2$ random individuals from the population and chooses the one with the higher fitness. This is highly effective at maintaining selection pressure without prematurely converging on a single super-individual.
+---
 
-### 2. Crossover (Arithmetic)
-EvoSynth uses **Arithmetic Crossover**. For each dimension $d$ in the latent vector, the child's value is a random blend of the parents: $\alpha_d \cdot A_d + (1 - \alpha_d) \cdot B_d$, with a fresh random $\alpha_d \in [0, 1]$ per dimension.
+## Key Operators
 
-### 3. Mutation (Gaussian)
-With a small probability ($10\%$), an allele is mutated. EvoSynth applies **Gaussian Mutation** by adding random noise drawn from a normal distribution $\mathcal{N}(0, 0.1)$. If the resulting value falls outside the $[0, 1]$ bounds, it is clipped.
+1. **Tournament Selection:**
+   * Samples $k = 2$ individuals at random and selects the fitter one as a parent.
+2. **Arithmetic Crossover:**
+   * Each gene of the child is a random blend of the two parents: $z_j = \alpha_j p_{1,j} + (1 - \alpha_j) p_{2,j}$ with $\alpha_j \sim U(0, 1)$.
+3. **Gaussian Mutation:**
+   * Each gene is perturbed with probability 0.1: $z_j' = \text{clip}(z_j + \mathcal{N}(0, 0.1^2), 0, 1)$.
+4. **Elitist Survival:**
+   * Parents and offspring are pooled and the best `pop_size` survive, so the best individual is never lost.
 
-### 4. Survival (Elitist)
-Parents and children are pooled and the fittest individuals survive, so the best configuration found is never lost.
+---
 
-## When GA Excels
+## When GA Dominates
 
-The Genetic Algorithm is an exceptional "Explorer". 
-Because crossover and mutation can create new vectors that combine traits from disparate parents, GA is highly effective at escaping local minima. In the EvoSynth tier system, GA is often relied upon to discover entirely new basins of attraction.
+GA is the preferred strategy in early optimization phases on non-continuous, highly rugged, or discrete loss surfaces where velocity vectors from swarms become noisy or unstable.

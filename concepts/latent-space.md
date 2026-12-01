@@ -1,31 +1,44 @@
-# Universal Latent Space
+# Universal Latent Space Continuous Mapping
 
-One of the biggest challenges in applying purely mathematical optimizers (like Particle Swarm Optimization) to Machine Learning hyperparameter tuning is the presence of mixed data types.
+## The Continuous-Discrete Dilemma
 
-EvoSynth's tabular search space looks like this:
-- `model_type`: Categorical (`XGBoost`, `RandomForest`, `LightGBM`, `ExtraTrees`)
-- `fe_strategy`: Categorical (`none`, `stats`, `interactions`)
-- `learning_rate`: Float (0.01 to 0.3, log scale)
-- `max_depth`: Integer (3 to 10)
-- plus `n_estimators`, `subsample`, `colsample_bytree` and `reg_alpha`: 8 dimensions in all
+Advanced nature-inspired optimizers—specifically **Particle Swarm Optimization (PSO)** and **CMA-ES**—are mathematically defined on continuous vector spaces:
 
-How can a particle calculate a "velocity" through a categorical dimension like `model_type`?
+$$v_{i}^{t+1} = w v_i^t + c_1 r_1 (p_i - x_i) + c_2 r_2 (g - x_i)$$
 
-## The [0, 1] Mapping Engine
+However, real-world Machine Learning hyperparameter tuning involves mixed data types:
+* **Continuous:** Learning rate $\in [0.01, 0.3]$ (log scale), subsample $\in [0.5, 1.0]$, colsample_bytree $\in [0.3, 1.0]$, reg_alpha $\in [0, 10]$.
+* **Discrete / Integer:** Tree depth $\in [3, 10]$, number of estimators $\in [50, 500]$.
+* **Categorical / Architectural:** Model family $\in \{\text{XGBoost}, \text{RandomForest}, \text{LightGBM}, \text{ExtraTrees}\}$, feature-engineering strategy $\in \{\text{none}, \text{stats}, \text{interactions}\}$.
 
-EvoSynth solves this by completely abstracting the hyperparameter space away from the algorithms.
+Together these form EvoSynth's 8-dimensional tabular search space (2 categorical genes + 6 hyperparameters; ranges in `settings/search_spaces.toml`).
 
-Every single Individual in EvoSynth is represented strictly as an $n$-dimensional vector of floats, bounded strictly between $[0.0, 1.0]$. 
+Standard implementations either crash when passing strings into velocity equations or resort to clunky integer rounding that breaks swarm inertia.
 
-When an algorithm mutates a vector, it might create a point like:
-`[0.15, 0.99, 0.45, ...]`
+---
 
-### The Decoding Process
+## The EvoSynth Solution: $[0, 1]^d$ Latent Projection
 
-Before the model is trained, the `Evaluator` layer intercepts this vector and decodes it using the `ConfigSpace` definition:
+EvoSynth maps all hyperparameter dimensions into a unified, continuous $d$-dimensional unit hypercube:
 
-1. **Floats:** Linearly (or logarithmically) scaled from $[0, 1]$ to the target bounds.
-2. **Integers:** Scaled to the bounds and rounded to the nearest whole number.
-3. **Categoricals:** The $[0, 1]$ range is divided evenly into bins. E.g., `model_type` has 4 choices, so $0.0 - 0.25$ maps to XGBoost, $0.25 - 0.5$ to RandomForest, and so on.
+$$\mathbf{z} \in [0, 1]^d$$
 
-Because the algorithms only ever see smooth $[0, 1]$ floats, they can easily compute Euclidean distances, velocities, and covariance matrices without crashing on categorical boundaries.
+### Mapping Mechanics
+
+1. **Continuous Hyperparameters:**
+   * Linearly or logarithmically scaled to $[0, 1]$.
+   * $\text{val} = \text{lower} + z \cdot (\text{upper} - \text{lower})$ (or logarithmic equivalent).
+
+2. **Categorical & Model Architecture Choices:**
+   * Given $k$ choices $\{C_0, C_1, \dots, C_{k-1}\}$, the unit interval $[0, 1]$ is partitioned into $k$ equal bins:
+     $$\text{Choice Index} = \min\left(\lfloor z \cdot k \rfloor, k - 1\right)$$
+   * For example, for the 4 model families:
+     * $z \in [0.00, 0.25) \implies \text{XGBoost}$
+     * $z \in [0.25, 0.50) \implies \text{RandomForest}$
+     * $z \in [0.50, 0.75) \implies \text{LightGBM}$
+     * $z \in [0.75, 1.00] \implies \text{ExtraTrees}$
+
+3. **Advantages:**
+   * Swarms compute velocities across all dimensions without boundary violations.
+   * Crossover and mutation operators in GA and DE operate naturally on floating-point chromosomes.
+   * Model selection is explored organically alongside continuous hyperparameters.

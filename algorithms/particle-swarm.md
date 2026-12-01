@@ -1,36 +1,32 @@
 # Particle Swarm Optimization (PSO)
 
-Particle Swarm Optimization is a mathematical optimization algorithm inspired by the flocking behavior of birds. In EvoSynth, it is highly effective at exploiting known local optima.
+## Overview
 
-## Mechanics
+Particle Swarm Optimization mimics flocking birds or schooling fish. Each particle maintains a position vector $\mathbf{x}_i \in [0, 1]^d$ and a velocity vector $\mathbf{v}_i \in \mathbb{R}^d$.
 
-Each Individual in PSO is a "particle." Unlike GA, particles have a concept of **Velocity**.
+* **Implementation:** [`src/evosynth/optimizers/pso.py`](https://github.com/paarthureddy/EvoSynth/blob/main/src/evosynth/optimizers/pso.py) (constants in [`settings/optimizers.toml`](https://github.com/paarthureddy/EvoSynth/blob/main/settings/optimizers.toml))
+* **Primary Role:** Aggressive exploitation and high-speed gradient descent towards promising attractor basins.
 
-A particle remembers:
+---
 
-1. **Personal Best ($P_{best}$):** The best position it has ever visited.
-2. **Global Best ($G_{best}$):** The best position any particle in the swarm has ever visited.
+## Velocity & Position Update Equations
 
-### The Velocity Update
+At each iteration, particle velocities and positions are updated according to:
 
-At each iteration, a particle updates its velocity vector using three components:
+$$\mathbf{v}_i^{t+1} = w \cdot \mathbf{v}_i^t + c_1 r_1 (\mathbf{p}_i - \mathbf{x}_i^t) + c_2 r_2 (\mathbf{g} - \mathbf{x}_i^t)$$
 
-1. **Inertia:** Its current velocity.
-2. **Cognitive Force:** Attraction towards its $P_{best}$.
-3. **Social Force:** Attraction towards the $G_{best}$.
+$$\mathbf{x}_i^{t+1} = \text{clip}(\mathbf{x}_i^t + \mathbf{v}_i^{t+1}, 0, 1)$$
 
-$$ V*{t+1} = w V_t + c_1 r_1 (P*{best} - X*t) + c_2 r_2 (G*{best} - X_t) $$
+Where:
+* $w = 0.5$ is the inertia weight controlling momentum (EvoSynth default).
+* $c_1 \approx 1.5$ is the cognitive coefficient pulling the particle towards its personal best $\mathbf{p}_i$.
+* $c_2 \approx 1.5$ is the social coefficient pulling the particle towards the global swarm best $\mathbf{g}$.
+* $r_1, r_2 \sim U(0, 1)$ are stochastic weights.
 
-The particle then updates its position by adding the velocity to its current vector.
+When PSO is seeded with an already-evaluated population, those members become the particles' starting positions and personal bests, and the first step already moves them, so no evaluation is spent re-scoring a known configuration. Particles are moved round-robin, so every particle moves even when the controller asks for fewer candidates than the swarm size. When members are injected (stagnation or elite sharing), the worst particles are reset to the injected positions.
 
-### Handling Bounds
+---
 
-Because the latent space strictly requires $[0, 1]$ floats, if a velocity update pushes a particle out of bounds, its position is clipped to the boundary. EvoSynth uses an inertia weight $w = 0.5$ and $c_1 = c_2 = 1.5$.
+## When PSO Dominates
 
-### Starting from a Seeded Population
-
-When PSO receives an already-evaluated island, those configurations become the particles' starting positions and personal bests, and the very first step moves them, so no evaluation is wasted re-scoring a known configuration. Particles are moved in turn, so every particle keeps moving even when the Meta-Engine asks for fewer candidates than the swarm size.
-
-## Elite Injection Synergy
-
-PSO benefits massively from EvoSynth's Cooperative Co-evolution. When PSO's Tier 2 island receives elites from its partner island, its worst particles are reset to those positions, and if an elite beats the swarm's $G_{best}$ it becomes the new $G_{best}$. Instantly, the entire swarm's "Social Force" vector shifts, dragging all particles toward the newly discovered elite region.
+PSO dominates in the middle-to-late optimization phases when continuous hyperparameter regions (such as learning rate and regularization) are ready for fine-tuning.

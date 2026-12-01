@@ -1,51 +1,72 @@
-# DynamicOptimizer (The Meta-Engine)
+# DynamicOptimizer API Reference
 
-The `DynamicOptimizer` class is the central orchestrator of EvoSynth. It manages the UCB1 Bandit, controls the Tier system, and handles the main event loop.
+## Class: `DynamicOptimizer`
 
-## Class Signature
+The primary engine class coordinating the multi-algorithm optimization loop.
 
 ```python
 from evosynth.engine.controller import DynamicOptimizer
 
-class DynamicOptimizer:
-    def __init__(
-        self,
-        search_space,
-        evaluator,
-        budget: int = None,      # 2000
-        pop_size: int = None,    # 100
-        t1_iters: int = None,    # 30
-        k_iters: int = None,     # 10
-        ...
-    )
+optimizer = DynamicOptimizer(
+    search_space,
+    evaluator,
+    budget=2000,
+    pop_size=100,
+    t1_iters=30,
+    k_iters=10,
+    swap_margin=0.10,
+    stagnation_limit=3,
+    elite_pct=0.20,
+    inject_pct=0.20,
+    max_workers=None,
+    population_csv=None,
+)
 ```
 
-Every argument left as `None` takes its value from the `settings/` folder (`[engine]`, `[safeguards]`, `[run]`); the defaults are shown above. The command presets use smaller values, e.g. `evosynth run --full` uses a budget of 500 and a population of 40.
+---
 
-## Constructor Parameters
+## Parameters
 
-- `search_space` *(ConfigSpace)*: the space every latent vector is decoded with.
-- `evaluator`: an object with an `.evaluate(individual)` method returning a score in % (e.g., `TabularEvaluator`).
-- `budget` *(int)*: The maximum number of model evaluations allowed across all algorithms.
-- `pop_size` *(int)*: The initial population size N. 40% of it seeds the four Tier 1 islands and 60% is kept as the Tier 2 reserve; each Tier 1 island needs at least 4 members, so N must be at least 40.
-- `t1_iters` *(int)*: The number of iterations of the Tier 1 competition, after which the top 2 algorithms are promoted.
-- `k_iters` *(int)*: The interval between Tier 2 checkpoints. It is lowered automatically when the budget would otherwise allow fewer than two checkpoints.
+Every argument left as `None` takes its value from the active settings
+(`[engine]`, `[safeguards]`, `[run]` in [`settings/`](https://github.com/paarthureddy/EvoSynth/tree/main/settings)); the defaults below are those settings.
 
-## Public Methods
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `search_space` | `ConfigSpace.ConfigurationSpace` | *Required* | The hyperparameter boundaries and distributions. |
+| `evaluator` | object | *Required* | Object with an `.evaluate(individual)` method returning a score in % (higher is better). |
+| `budget` | `int` | `2000` | Total number of candidate model evaluations before stopping. |
+| `pop_size` | `int` | `100` | Initial population N. 40% goes to Tier 1 (four islands, at least 4 members each, so N ≥ 40), 60% to the Tier 2 reserve. The command presets use 40. |
+| `t1_iters` | `int` | `30` | Number of iterations for the Tier 1 exploration tournament. |
+| `k_iters` | `int` | `10` | Checkpoint interval in Tier 2 iterations. With `engine.auto_k` it is an upper bound, lowered so Tier 2 reaches at least 2 checkpoints. |
+| `swap_margin` | `float` | `0.10` | A Tier 1 family replaces the weakest Tier 2 family when its UCB score is higher by more than this (absolute) margin. |
+| `stagnation_limit` | `int` | `3` | Consecutive checkpoints without improvement before a Tier 2 island gets random injection. |
+| `elite_pct` | `float` | `0.20` | Fraction of top solutions shared between Tier 2 islands. |
+| `inject_pct` | `float` | `0.20` | Fraction of stagnant population replaced by random vectors. |
+| `max_workers` | `int` or `None` | `None` | Max CPU threads for asynchronous parallel evaluations (`run.max_workers = 0` means `min(8, os.cpu_count())`). |
+| `population_csv` | `str` or `None` | `None` | If given, one CSV row per evaluation is written there (the commands pass the run folder's `population.csv`). |
 
-### `.run()`
-Starts the optimization loop.
+---
 
-**Returns:** the best `Individual` found (its `.vector`, `.fitness` and `.source_algorithm`).
+## Methods
 
-After `.run()`, the optimizer also exposes every evaluated individual (`.evaluated`), every scoring call with each island's metrics and UCB score (`.scoring_history`), and every promotion, SWAP, rollback, injection and elite exchange (`.decisions`).
+### `run() -> Individual`
+Executes the full optimization lifecycle:
+1. Generates and evaluates the initial population in parallel.
+2. Splits it into four Tier 1 islands and two reserve groups (stratified by fitness rank, `engine.tier_split`).
+3. Runs the Tier 1 competition across GA, PSO, DE and CMA-ES.
+4. Scores the islands (composite + UCB1) and promotes the top 2 families to Tier 2.
+5. Runs the Tier 2 loop until the budget is used; at every checkpoint: rescoring, SWAP with grace period and rollback, random injection on stagnation, pairwise elite sharing.
+6. Returns the best `Individual` found.
 
-## Internal Flow
+After `run()`, `optimizer.evaluated` holds every evaluated individual (used by confirm-before-select), `optimizer.scoring_history` every scoring call with each island's metrics, composite and UCB score, and `optimizer.decisions` every promotion, SWAP, rollback, injection and elite exchange.
 
-When `.run()` is called, the controller executes the following loop:
-1. **Evaluate Initial Population:** Generates `pop_size` random vectors and evaluates them in parallel threads.
-2. **Tier Split:** Splits the population by fitness rank so every group gets a similar mix: 40% into four equal Tier 1 islands (GA, PSO, DE, CMA-ES) and 60% into two reserve groups.
-3. **Tier 1 Competition:** Runs all four algorithms for `t1_iters` iterations.
-4. **Promotion:** Scores the islands (composite score + UCB1) and promotes the top 2 algorithms to Tier 2, each with its Tier 1 island plus one reserve group. The other two keep running in Tier 1.
-5. **Main Loop:** Runs the Tier 2 and remaining Tier 1 islands. Every $k$ iterations: re-computes the composite scores, updates the UCB Bandit, potentially swaps algorithm tiers (with a grace period and rollback), injects fresh configurations into stagnant islands, and exchanges elites between the two Tier 2 islands.
-6. **Termination:** Stops when the `budget` is exhausted and returns the best individual. The `evosynth run` command then re-scores the top configurations with 5-fold CV, retrains the selected one and scores it on held-out test data.
+## Choosing the controller: `make_controller`
+
+```python
+from evosynth.engine.shared import make_controller
+
+opt = make_controller(search_space, evaluator, budget=500, pop_size=40)
+best = opt.run()
+```
+
+`make_controller` returns `SharedPopulationController` when `[engine] population_mode = "shared"`, and `DynamicOptimizer` (the island mode) otherwise. Both take the same arguments, use the same evaluator interface and budget, and record `evaluated`, `scoring_history` and `decisions`, so every command works with either. The shared controller also records `shares_history` (every generation's shares, survival rates and scores).

@@ -1,82 +1,86 @@
-# Installation & Setup
+# Installation & Setup Guide
 
-Running the full EvoSynth suite involves three components: the ML engine (the `evosynth` command), the telemetry API server, and the React frontend dashboard. The engine also runs on its own; the server and dashboard are only needed for live monitoring.
-
-## Prerequisites
-
-- **Python 3.11+** (developed and tested on Python 3.14)
-- **Node.js 18+** (for the Vite/React dashboard)
+This guide covers setting up the Python optimization backend, dependencies, and the React telemetry dashboard.
 
 ---
 
-## 1. Install the EvoSynth Package
+## Prerequisites
 
-Navigate to the root of the `EvoSynth` directory and install the package. We highly recommend using a virtual environment.
+* **Python:** Version 3.11+ (developed and tested on Python 3.14)
+* **Node.js:** Version 18+ (for the dashboard)
+* **Package Managers:** `pip` and `npm`
+
+---
+
+## 1. Backend Setup
+
+Clone the repository and set up a virtual environment:
 
 ```bash
+git clone https://github.com/paarthureddy/EvoSynth.git
 cd EvoSynth
 
 # Create virtual environment
 python -m venv venv
 
-# Activate it (Mac/Linux)
+# Activate on Windows:
+venv\Scripts\activate
+
+# Activate on Linux/macOS:
 source venv/bin/activate
-# Activate it (Windows)
-# venv\Scripts\activate
 
-# Install EvoSynth with all extras (NAS, baselines, tests)
-pip install -e ".[all]"
+# Install EvoSynth and its dependencies (pinned in pyproject.toml)
+pip install -e ".[all]"        # or just `pip install -e .` without NAS / baseline extras
 ```
 
-This installs the `evosynth` command (also runnable as `python -m evosynth`). All dependencies are pinned in `pyproject.toml`.
+This installs the `evosynth` command (also runnable as `python -m evosynth`).
 
-Datasets are downloaded on first use into `.data/`, or all at once:
-```bash
-evosynth datasets download   # Covertype, HIGGS, Adult, Airlines, Poker Hand, MiniBooNE, Jannis, Fashion-MNIST
-evosynth datasets list       # what is registered and cached
-```
+### Core Dependencies (`pyproject.toml`)
+* `ConfigSpace`: High-dimensional search space boundaries and categorical distributions.
+* `numpy` & `scipy`: Vector operations and scientific computing.
+* `xgboost` & `lightgbm`: Gradient boosted tree models.
+* `scikit-learn`: Datasets, metrics, cross-validation, and Random Forest models.
+* `torch` & `torchvision` (extra `nas`): Deep learning framework for Convolutional Neural Network NAS.
+* `optuna` & `flaml` (extra `baselines`): competitor baselines.
+* `fastapi` & `uvicorn`: High-throughput Server-Sent Events (SSE) telemetry backend.
+* `cma`: Covariance Matrix Adaptation Evolution Strategy.
 
-## 2. Install Frontend Dependencies
+---
 
-Next, navigate into the `dashboard` directory and install the Node packages.
+## 2. Dashboard Setup
+
+Open a new terminal window and navigate to the `dashboard` directory:
 
 ```bash
 cd dashboard
 npm install
+npm run dev
 ```
+
+The Vite dev server will host the frontend at `http://localhost:5173`.
 
 ---
 
-## Running the Suite
+## 3. Verifying Installation
 
-The engine checks whether the telemetry server is reachable and keeps checking during the run, so the server can be started before or after the engine. Start it first if you want to see the run from its first step.
+Run the quick verification command:
 
-### Terminal 1: The API Server
-This acts as the Server-Sent Events (SSE) router.
 ```bash
-cd EvoSynth
-source venv/bin/activate
-evosynth serve
-```
-*The server listens on `http://localhost:8000` by default (`settings/telemetry.toml`).*
-
-### Terminal 2: The Telemetry Dashboard
-This boots the React UI.
-```bash
-cd EvoSynth/dashboard
-npm run dev
-```
-*Expected Output: `VITE ... ready` (Available at `http://localhost:5173`)*
-
-### Terminal 3: Fire the Engine
-This starts the UCB1 Multi-Armed Bandit meta-optimizer on the Covertype dataset.
-```bash
-cd EvoSynth
-source venv/bin/activate
-evosynth run                       # quick search + refit (200 evaluations)
-evosynth run --full --dataset adult  # 500 evaluations on another dataset
+evosynth settings check      # validates the settings/ folder
+evosynth datasets list       # registered datasets
+evosynth run                 # quick search + refit (preset search_demo)
 ```
 
-Once the run starts, open `http://localhost:5173` in your browser to watch the live telemetry stream: islands, scores, promotions, SWAPs and injections.
+## Benchmark environment (surrogate benchmark and Nevergrad baselines)
 
-Every run writes its results to `results/<experiment>/<dataset>/<variant>/seed_<k>/` (settings used, scores, full log). All settings live in the `settings/` folder and can be changed per run, e.g. `evosynth run --set bandit.c=0.2`.
+The surrogate benchmark and the Nevergrad baselines need YAHPO Gym, ONNX Runtime and Nevergrad. `yahpo-gym` pins old versions of numpy and ConfigSpace, so they go into a second environment that reuses the main installation and adds them without their dependency pins:
+
+```bash
+py -3.14 -m venv --system-site-packages .venv
+.venv\Scripts\python -m pip install nevergrad==1.0.12 onnxruntime==1.32.0
+.venv\Scripts\python -m pip install --no-deps yahpo-gym==1.0.2
+git clone --filter=blob:none --sparse https://github.com/slds-lmu/yahpo_data.git .data/yahpo
+git -C .data/yahpo sparse-checkout set rbv2_super rbv2_xgboost rbv2_ranger
+```
+
+Then run benchmark commands with that environment, e.g. `.venv\Scripts\python -m evosynth bench --tasks super_14 --methods evosynth,de --seeds 0`. See [Commands](./commands.md).

@@ -1,44 +1,53 @@
-# Evaluators
+# Evaluators API Reference
 
-The Evaluator layer bridges the gap between the mathematical latent space vectors $[0, 1]$ and actual Machine Learning models.
+Evaluators bridge the continuous $[0, 1]^d$ latent vectors produced by the optimizers to concrete Machine Learning training and validation passes. Every evaluator exposes `evaluate(individual) -> score` (higher is better).
 
-An evaluator is any object with an `.evaluate(individual)` method that returns a score (higher is better, in %). The engine never needs anything else from it.
+All defaults below come from the [`settings/`](https://github.com/paarthureddy/EvoSynth/tree/main/settings) folder and can be changed there or per run with `--set section.key=value`.
 
-## TabularEvaluator
+---
 
-The default production evaluator included in EvoSynth. It searches over the model family, a feature-engineering strategy and six hyperparameters on any registered tabular dataset.
+## 1. `TabularEvaluator`
 
-### Usage
+* **Source:** [`src/evosynth/evaluators/tabular.py`](https://github.com/paarthureddy/EvoSynth/blob/main/src/evosynth/evaluators/tabular.py)
+* **Functionality:** Decodes a latent vector into a model family, a feature-engineering strategy and hyperparameters, then scores it with stratified cross-validation on the dataset's search rows (the held-out test rows are never used), with the dataset's metric (accuracy or ROC AUC):
+  * `XGBoost` and `LightGBM`: gradient boosted trees, early-stopped on a slice of the training fold.
+  * `RandomForest` and `ExtraTrees`: bagged tree ensembles via `scikit-learn`.
+  * Feature engineering: `none`, `stats` (row statistics) or `interactions` (pairwise interactions of continuous columns).
+
 ```python
 from evosynth.evaluators.tabular import TabularEvaluator
 
-evaluator = TabularEvaluator("covertype")            # or "higgs", "adult", "airlines", ...
-score = evaluator.evaluate(individual)               # mean CV score in %
+evaluator = TabularEvaluator("covertype", subsample_size=10000)   # optional: a subset of the search rows
+score = evaluator.evaluate(individual)                            # mean CV score in % (dataset metric)
+confirmed = evaluator.evaluate_config(params, folds=5)            # used by confirm-before-select
 ```
 
-### Internal Mechanics
-When `.evaluate(individual)` is called:
-1. It decodes the individual's latent vector with the search space into actual hyperparameters (e.g., `{'model_type': 'LightGBM', 'fe_strategy': 'interactions', 'learning_rate': 0.1, 'max_depth': 6, ...}`).
-2. It runs stratified $k$-fold cross-validation (2 folds by default) on the dataset's **search rows**. The dataset's held-out test rows are never used during search.
-3. In each fold it applies the feature-engineering strategy (fitted on the training fold), builds the model (XGBoost, LightGBM, RandomForest or ExtraTrees), and trains it. Boosted models stop early on a slice of the training fold, never on the fold being scored.
-4. It returns the mean score in the dataset's metric: accuracy for multiclass datasets, ROC AUC for binary ones. A fold whose model fails scores 0, and the failure is logged.
+### Features:
+* **Stratified Cross-Validation:** `evaluation.cv_folds` folds (default 2).
+* **Early Stopping:** boosting stops after `evaluation.early_stopping_rounds` stagnant rounds (default 10) on `evaluation.early_stopping_fraction` (15%) of the training fold.
+* **Failed fits:** a fold whose model raises an error scores 0; the error is printed and counted in `evaluator.failed_folds`.
+* **Datasets:** Covertype, HIGGS, Adult, Airlines, Poker Hand, MiniBooNE, Jannis (registered in `settings/datasets.toml`, `evosynth datasets list`); downloaded once into `.data/`.
 
-After the search, the best configurations are re-scored with 5-fold cross-validation, and the selected one is retrained on the dataset's training rows and scored once on its held-out test rows.
+---
 
-## ImageCNNEvaluator
+## 2. `ImageCNNEvaluator` (Vision NAS)
 
-Evaluates PyTorch CNN architectures and training hyperparameters on Fashion-MNIST, for neural architecture search (`evosynth nas`).
+* **Source:** [`src/evosynth/evaluators/image.py`](https://github.com/paarthureddy/EvoSynth/blob/main/src/evosynth/evaluators/image.py)
+* **Functionality:** Evaluates Convolutional Neural Network topologies and training hyperparameters in PyTorch on Fashion-MNIST (10,000 training and 2,500 validation images drawn from the official training set; the official test set is held out).
 
-## DummyObjectiveFunction
-
-A high-speed synthetic objective function used primarily for testing, debugging, and observing algorithm behavior without the overhead of training an ML model.
-
-### Usage
 ```python
-from evosynth.evaluators.toy import DummyObjectiveFunction
+from evosynth.evaluators.image import ImageCNNEvaluator
+from evosynth.search_spaces.nas import get_image_nas_search_space
 
-evaluator = DummyObjectiveFunction()
+evaluator = ImageCNNEvaluator(space=get_image_nas_search_space(), epochs=2, batch_size=64, device="cpu")
+accuracy = evaluator.evaluate(individual)
 ```
 
-### Internal Mechanics
-It decodes the vector into a small toy configuration (learning rate, number of layers, optimizer, dropout) and scores how close it is to a hidden "perfect" configuration, returning a mock accuracy of up to 100. It evaluates in microseconds, so the whole engine can be tested in seconds.
+Defaults for `epochs`, `batch_size` and `device` come from `[experiments.nas]`. The architectural parameters searched are listed in the [Search Space reference](./search-space#2-get-image-nas-search-space).
+
+---
+
+## 3. `DummyObjectiveFunction`
+
+* **Source:** [`src/evosynth/evaluators/toy.py`](https://github.com/paarthureddy/EvoSynth/blob/main/src/evosynth/evaluators/toy.py)
+* **Functionality:** A fast synthetic objective over the toy search space, used to test the engine without training models.

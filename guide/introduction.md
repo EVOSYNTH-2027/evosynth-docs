@@ -1,33 +1,35 @@
 # Introduction to EvoSynth
 
-**EvoSynth** is an advanced, academic-grade Automated Machine Learning (AutoML) framework. It was designed from the ground up to solve a fundamental flaw in traditional hyperparameter optimization: the reliance on a single, static search algorithm.
+## What is EvoSynth?
 
-## The Problem
+**EvoSynth** selects among evolutionary optimizers online while it tunes hyperparameters.
 
-When tuning complex machine learning models (like XGBoost, Random Forests, or deep neural networks), data scientists typically choose one algorithm—like Grid Search, Bayesian Optimization, or a Genetic Algorithm—and run it until the budget is exhausted. 
+Hyperparameter optimizers differ in how they search, and by the No Free Lunch theorem none is best on every problem. Which one suits a given task is known only after running them all, so committing the whole budget to one is a gamble, and running all of them multiplies the cost.
 
-However, different algorithms excel at different phases of the search:
-- **Swarm Intelligence (PSO, CMA-ES)** is incredibly fast at converging on a local optimum.
-- **Genetic Algorithms (GA)** excel at global exploration and escaping local minima.
+EvoSynth runs a portfolio of four evolutionary optimizers on the same search space:
+* **Genetic Algorithm (GA)**: selection, crossover and mutation.
+* **Particle Swarm Optimization (PSO)**: particles move with momentum toward their own and the swarm's best positions.
+* **Differential Evolution (DE)**: new candidates from scaled differences between population members.
+* **CMA-ES**: samples from a multivariate normal distribution whose covariance adapts to the landscape.
 
-If you lock yourself into one algorithm, you either converge too early (stagnation) or explore too broadly (inefficiency).
+A **UCB1 multi-armed bandit** moves the evaluation budget, during the run, to whichever optimizer is making progress. The optimizers either compete on **islands in two tiers** (promotion, swaps with rollback, elite exchange) or work on **one shared population** (AMALGAM-style). An optional **cost-aware reward** favours optimizers whose evaluations are cheap. Before the final pick, the best candidates are **re-scored with 5-fold cross-validation**.
 
-## The EvoSynth Solution
+Combining optimizers is not new: population-based algorithm portfolios and AMALGAM share a budget among evolutionary algorithms. What EvoSynth contributes is a measurement of whether it pays off for hyperparameter optimization, and in what: accuracy, compute or time.
 
-EvoSynth operates as a **Meta-Optimizer**. Instead of picking one algorithm, it runs multiple evolutionary algorithms simultaneously.
+## What the measurements show
 
-Using a **Multi-Armed Bandit (UCB1)** controller, EvoSynth observes the performance of each algorithm in real-time. It dynamically routes the computational budget (i.e., CPU time) to the algorithm that is currently performing the best, while reserving a small budget to explore algorithms that might find a breakthrough later.
+On 12 surrogate benchmark tasks with 5 seeds and 18 methods ([Results](./results.md)):
+* **Accuracy:** statistically level with the best single optimizer (DE) and with PSO; significantly better than Optuna TPE, random search, GA alone and Nevergrad's NGOpt.
+* **Compute:** about a quarter less training compute than DE at the same accuracy, confirmed on fresh seeds under a rule fixed before running.
+* **Not shown:** no time win at equal parallelism, no advantage over PSO alone, and no per-task selection better than always using DE.
 
-### Key Innovations
+## Core Capabilities at a Glance
 
-1. **Universal Latent Space:** Hyperparameters are often mixed (learning rate is a float, max depth is an integer, the model family is a categorical string). EvoSynth maps all of these into a unified $[0, 1]$ continuous vector space. This allows purely mathematical algorithms (like Particle Swarm) to fly through categorical dimensions seamlessly.
-2. **Cooperative Co-evolution:** The four algorithms first compete on equal Tier 1 islands; the bandit promotes the best two to larger Tier 2 islands, which periodically trade their elite individuals.
-3. **Robust Selection:** Before the winner is chosen, the top configurations are re-scored with 5-fold cross-validation, then the selected one is retrained and scored once on held-out test data that no search ever saw.
-4. **Real-World Benchmarks:** Seven tabular datasets (Covertype, HIGGS, Adult, Airlines, Poker Hand, MiniBooNE, Jannis) with fixed splits and per-dataset metrics, plus Fashion-MNIST for neural architecture search. Every run is reproducible from one seed.
-5. **Glass-Box Telemetry:** Machine learning shouldn't be a black box. EvoSynth streams its internal decision-making process (Bandit UCB scores, algorithm swaps, diversity metrics) to a beautiful React dashboard in real-time via Server-Sent Events (SSE).
-
-## Next Steps
-
-To understand how these pieces fit together, check out the [System Architecture](./architecture.md).
-
-For measured results against Random Search, Optuna and FLAML on Covertype and Adult, see [Results](./results.md).
+* **Two controller modes:** islands in two tiers, or a shared population.
+* **Rewards:** a composite of fitness, speed, efficiency, diversity and trend, optionally per unit of cost, with min-max or rank normalisation.
+* **Robust selection:** raw, confirm-top-5, or confirmation taken from the search budget.
+* **Search spaces:** EvoSynth's 8-dimensional tabular space (XGBoost, LightGBM, Random Forest, ExtraTrees, a feature-engineering choice and six hyperparameters), the YAHPO Gym benchmark spaces (up to 39 dimensions, with conditional hyperparameters), and a CNN space for neural architecture search.
+* **Benchmarks:** 12 YAHPO Gym surrogate tasks with noise calibrated on real data, and real datasets (Covertype, HIGGS, Adult, Airlines, Poker Hand, MiniBooNE, Jannis) with fixed held-out test rows.
+* **Baselines:** each optimizer alone, Optuna TPE, random search, Nevergrad (NGOpt, DE, PSO, CMA), FLAML and untuned models, all with the same selection and refit.
+* **Reproducible:** one seed reproduces a run exactly; every setting lives in `settings/*.toml`.
+* **Glass-box telemetry:** live streaming via Server-Sent Events into a React dashboard.

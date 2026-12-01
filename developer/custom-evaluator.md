@@ -1,61 +1,60 @@
-# Custom Evaluator
+# Building a Custom Evaluator
 
-EvoSynth ships with an evaluator that tunes XGBoost, LightGBM, RandomForest and ExtraTrees on registered tabular datasets (Covertype, HIGGS, Adult and others). However, you can swap this out to tune **any** machine learning model (PyTorch, TensorFlow, Scikit-Learn) by writing a custom Evaluator.
+Custom evaluators enable EvoSynth to optimize arbitrary machine learning tasks, custom loss functions, or external simulators.
 
-## The Evaluator Interface
+---
 
-An evaluator needs only a `.space` (a `ConfigSpace` search space) and an `.evaluate(individual)` method:
+## Evaluator Contract
+
+An evaluator requires only a `.space` attribute and an `.evaluate(individual)` method:
 
 ```python
 import ConfigSpace as CS
 import ConfigSpace.hyperparameters as CSH
-import torch
-
 from evosynth.core.decoding import decode_vector_to_dict
 
-
-class PyTorchEvaluator:
+class CustomModelEvaluator:
     def __init__(self):
-        # Define the hyperparameters your model expects
+        # 1. Define hyperparameter boundaries
         self.space = CS.ConfigurationSpace()
-        self.space.add_hyperparameters([
-            CSH.UniformFloatHyperparameter("learning_rate", lower=1e-4, upper=1e-1, log=True),
-            CSH.UniformIntegerHyperparameter("hidden_size", lower=32, upper=512),
-        ])
-        # Load your dataset here
-        self.X, self.y = load_my_data()
+        lr = CSH.UniformFloatHyperparameter("learning_rate", lower=1e-4, upper=1e-1, log=True)
+        self.space.add_hyperparameter(lr)
+
+        # 2. Load dataset
+        self.X, self.y = ...
 
     def evaluate(self, individual) -> float:
         """
-        Takes an Individual holding a [0, 1] vector, decodes it, trains a model, and returns a
-        scalar score. EvoSynth seeks to MAXIMIZE this score (use %, e.g. 0-100).
+        Receives an Individual containing a [0, 1]^d continuous vector.
+        Decodes the vector, trains your model, and returns a fitness score
+        (higher is better, e.g. 0 - 100%).
         """
-        # 1. Decode the [0, 1] vector into real hyperparameters
+        # Decode the [0, 1] vector into real hyperparameter values (handles log scales,
+        # integers and categorical bins the same way as EvoSynth's own evaluators)
         params = decode_vector_to_dict(individual.vector, self.space)
 
-        # 2. Build your model using the params
-        model = SimpleNeuralNet(hidden_size=params["hidden_size"])
-        optimizer = torch.optim.Adam(model.parameters(), lr=params["learning_rate"])
+        learning_rate = params["learning_rate"]
 
-        # 3. Train the model (Pseudo-code)
-        train_model(model, optimizer, self.X, self.y)
+        # Train and validate your model
+        accuracy = train_and_eval(learning_rate)
 
-        # 4. Calculate validation accuracy (or 100 - loss)
-        return evaluate_model(model, self.X, self.y)
+        return float(accuracy)
 ```
 
-`decode_vector_to_dict` handles log scales, integers and categorical bins exactly as EvoSynth's own evaluators do, so every optimizer works on your space unchanged.
+---
 
-## Hooking it Up
+## Running with the Optimizer
 
-Pass your evaluator and its search space into the `DynamicOptimizer`:
+Pass your custom evaluator into `DynamicOptimizer`:
 
 ```python
 from evosynth.engine.controller import DynamicOptimizer
-from my_custom_evaluator import PyTorchEvaluator
 
-evaluator = PyTorchEvaluator()
-controller = DynamicOptimizer(search_space=evaluator.space, evaluator=evaluator, budget=500, pop_size=40)
-best = controller.run()
-print(best.fitness, decode_vector_to_dict(best.vector, evaluator.space))
+evaluator = CustomModelEvaluator()
+optimizer = DynamicOptimizer(
+    search_space=evaluator.space,
+    evaluator=evaluator,
+    budget=500
+)
+best_solution = optimizer.run()
 ```

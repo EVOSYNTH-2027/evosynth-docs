@@ -1,23 +1,42 @@
-# The UCB1 Meta-Optimizer
+# Meta-Optimizer (UCB1 Multi-Armed Bandit)
 
-Traditional hyperparameter tuning forces you to choose a single algorithm. EvoSynth treats the choice of algorithm itself as an optimization problem.
+## The Meta-Optimization Concept
 
-To solve this, EvoSynth frames the active algorithms as "slot machines" in a **Multi-Armed Bandit** scenario. It uses the **Upper Confidence Bound (UCB1)** algorithm to balance *Exploitation* (running the algorithm that currently has the highest composite score) with *Exploration* (giving underperforming algorithms a chance to prove themselves).
+In standard optimization, an algorithm directly modifies candidate solutions:
 
-## The UCB1 Formula
+$$\mathbf{x}_{t+1} = \text{Algorithm}(\mathbf{x}_t, \nabla f, \dots)$$
 
-For each algorithm $i$, EvoSynth calculates its UCB score at every scoring call:
+In **EvoSynth**, the system operates at a higher abstraction level as a **Meta-Optimizer**:
 
-$$ UCB_i = \bar{x}_i + c \sqrt{\frac{\ln(N)}{n_i}} $$
+$$\text{Strategy}_{t+1} = \text{UCB1}(\text{Performance}(\mathcal{A}_1, \dots, \mathcal{A}_k))$$
+
+The meta-optimizer treats each candidate search algorithm as an "arm" in a Multi-Armed Bandit framework. Instead of committing the entire evaluation budget (e.g., 2,500 model training runs) to one algorithm, EvoSynth adaptively routes budget chunks to whichever algorithm is demonstrating superior progress on the current landscape.
+
+---
+
+## UCB1 Formulation
+
+The Upper Confidence Bound (UCB1) algorithm balances **Exploitation** (awarding trials to currently high-scoring algorithms) with **Exploration** (guaranteeing that stagnant or under-sampled algorithms are not permanently starved of budget):
+
+$$\text{Score}_i = \bar{X}_i + c \cdot \sqrt{\frac{\ln N}{n_i}}$$
 
 Where:
-- $\bar{x}_i$ is the current [Composite Score](./composite-scoring.md) of algorithm $i$.
-- $N$ is the total number of evaluations used so far.
-- $n_i$ is the number of evaluations algorithm $i$ has used.
-- $c$ is the exploration parameter ($c = 0.1$ by default).
+* $\bar{X}_i \in [0, 1]$ is the normalized **Composite Score** for algorithm $i$.
+* $N$ is the total number of evaluations consumed across all algorithms.
+* $n_i$ is the number of evaluations consumed specifically by algorithm $i$.
+* $c$ is the exploration coefficient (default: $c = 0.1$, `[bandit]` in `settings/engine.toml`).
 
-## How it Works in EvoSynth
+The bandit (`src/evosynth/engine/bandit.py`, class `UCB1Bandit`) is updated at every scoring call and makes every ranking decision: which two families are promoted to Tier 2 after the Tier 1 competition, and, at each checkpoint, whether the best Tier 1 family should SWAP with the weakest Tier 2 family (when its score is higher by more than 0.10). See [Cooperative Co-evolution](./cooperative-coevolution.md) for the safeguards around a SWAP.
 
-1. **Competition Phase:** During the first `t1_iters` iterations, the 4 core algorithms (GA, PSO, DE, CMA-ES) each run on their own Tier 1 island. The bandit then ranks them and promotes the top 2 to Tier 2.
-2. **Scoring Phase:** Every $k$ Tier 2 iterations, the `CompositeScoringEngine` computes $\bar{x}_i$ from each algorithm's fitness, speed, efficiency, diversity and trend.
-3. **Action Phase:** The Bandit updates the UCB scores. If the best Tier 1 algorithm's UCB score is higher than the weakest Tier 2 algorithm's by more than the `swap_margin` (0.10), the Meta-Engine swaps their positions, demoting the loser and promoting the winner. The newcomer must improve the global best within a short grace period, or the swap is rolled back.
+### Why This Prevents Local Minima Trapping
+If an aggressive optimizer like Particle Swarm Optimization (PSO) gets stuck in a local minimum, its composite improvement rate drops ($\bar{X}_{PSO} \to 0$). Simultaneously, the exploration bonus for Genetic Algorithm (GA) or Differential Evolution (DE) grows as $N$ increases. The UCB1 score forces the controller to divert resources to GA/DE, which break out of the local basin via stochastic crossover and differential mutations.
+
+## The cost-aware reward
+
+With `[bandit] reward = "composite_per_cost"`, the reward is the composite score divided by the optimizer's **relative cost per evaluation** since its last scoring call: its mean cost per evaluation over the mean of all the optimizers scored together, clipped to the range 0.25–4. An optimizer whose evaluations cost twice the average then needs twice the composite to rank the same.
+
+The cost is the evaluator's reported cost when it has one (on the surrogate benchmark: the predicted training seconds), and otherwise the measured evaluation seconds.
+
+**Example.** Composites 0.50 / 0.60 / 0.70 / 0.40 (GA / PSO / DE / CMA-ES) and costs per evaluation 2 / 1 / 4 / 1 seconds give relative costs 1 / 0.5 / 2 / 0.5 and rewards 0.50 / 1.20 / 0.35 / 0.80: DE drops from first to last.
+
+**What it did.** This is the configuration reported in the paper: against DE alone it used about a quarter less training compute at the same accuracy, on two seed sets. Its own saving against the default reward was inconsistent (0.99× and 0.84× on the two seed sets), so most of the saving comes from the portfolio itself. On real data it uses measured time, which makes the search path depend on the machine; the code default therefore stays `composite`.

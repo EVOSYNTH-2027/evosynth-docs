@@ -1,24 +1,33 @@
-# CMA-ES
+# Covariance Matrix Adaptation Evolution Strategy (CMA-ES)
 
-Covariance Matrix Adaptation Evolution Strategy (CMA-ES) is widely considered the state-of-the-art derivative-free optimizer for continuous domains. In EvoSynth, it is the heavy-lifter for late-stage exploitation.
+## Overview
 
-## Mechanics
+CMA-ES is widely regarded as the gold standard for difficult, continuous black-box optimization problems.
 
-Unlike GA or PSO, which track a population of distinct points, CMA-ES tracks a multivariate normal distribution $\mathcal{N}(m, \sigma^2 C)$.
+* **Implementation:** [`src/evosynth/optimizers/cmaes.py`](https://github.com/paarthureddy/EvoSynth/blob/main/src/evosynth/optimizers/cmaes.py) (constants in [`settings/optimizers.toml`](https://github.com/paarthureddy/EvoSynth/blob/main/settings/optimizers.toml))
+* **Primary Role:** Second-order curvature learning and covariance estimation across non-convex continuous hyperparameter landscapes.
 
-At each generation, it:
+---
 
-1. Samples a new population of vectors from the distribution.
-2. Evaluates their fitness.
-3. Updates the mean $m$ to move toward the best individuals.
-4. Updates the covariance matrix $C$ to stretch the distribution along the paths of highest gradient descent.
+## Mathematical Formulation
 
-## Why it Dominates
+CMA-ES samples candidate search points from a multivariate normal distribution:
 
-By adapting the covariance matrix, CMA-ES effectively learns the contour map (the Hessian matrix) of the fitness landscape without ever computing a gradient. If two hyperparameters are highly correlated (e.g., higher `max_depth` requires lower `learning_rate` in XGBoost), the covariance matrix stretches diagonally, allowing the algorithm to sample precisely along that ridge.
+$$\mathbf{x}_k^{(g+1)} \sim \mathbf{m}^{(g)} + \sigma^{(g)} \mathcal{N}\left(\mathbf{0}, \mathbf{C}^{(g)}\right) \quad \text{for } k = 1, \dots, \lambda$$
 
-## The Wrapper Strategy
+Where:
+* $\mathbf{m}^{(g)}$ is the mean vector of the distribution at generation $g$.
+* $\sigma^{(g)}$ is the step-size coordinate.
+* $\mathbf{C}^{(g)}$ is the $d \times d$ covariance matrix describing pairwise parameter correlations.
 
-EvoSynth utilizes the standard `cma` Python library under the hood. Because the Meta-Engine uses a strict `ask()/tell()` interface, EvoSynth wraps the `cma.CMAEvolutionStrategy` object.
+### Updates:
+After evaluating the $\lambda$ offspring, CMA-ES updates:
+1. **Mean Vector:** Weighted recombination of the $\mu$ best individuals.
+2. **Evolution Path:** Tracks historical step directions to accelerate progress.
+3. **Covariance Matrix:** Gradually rotates and scales to match the contour lines of the objective function (approximating the inverse Hessian matrix without calculating derivatives).
 
-The wrapper starts the distribution around the island it is given, updates it once per generation with exactly the samples CMA-ES proposed, and keeps every sample inside $[0, 1]$. When the Meta-Engine places new members into the island (elite sharing or diversity injection), the wrapper restarts the distribution around the updated population. All sampling uses EvoSynth's own seeded random generator, so CMA-ES runs are reproducible.
+---
+
+## When CMA-ES Dominates
+
+CMA-ES provides exceptional convergence when fine-tuning deep learning learning rates, weight decays, and continuous regularization terms once the primary model architecture is established.

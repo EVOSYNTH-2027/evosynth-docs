@@ -1,8 +1,14 @@
-# Search Space (ConfigSpace)
+# Search Space API Reference
 
-Search spaces define the boundaries and data types of the hyperparameters being optimized. EvoSynth builds them with the `ConfigSpace` library from the ranges in `settings/search_spaces.toml`, so a range or a choice is changed there, not in code.
+Search spaces define the configuration boundaries and distributions for hyperparameters. They are built with `ConfigSpace` from the ranges in [`settings/search_spaces.toml`](https://github.com/paarthureddy/EvoSynth/blob/main/settings/search_spaces.toml); edit that file to change a range or add a choice.
 
-## The Tabular Search Space (8 Dimensions)
+* **Source:** [`src/evosynth/search_spaces/`](https://github.com/paarthureddy/EvoSynth/tree/main/src/evosynth/search_spaces)
+
+---
+
+## 1. `get_tabular_search_space()`
+
+Defines the multi-model tabular search space (8 dimensions):
 
 ```python
 from evosynth.search_spaces.tabular import get_tabular_search_space
@@ -10,33 +16,43 @@ from evosynth.search_spaces.tabular import get_tabular_search_space
 space = get_tabular_search_space(include_model_type=True, include_fe_strategy=True)
 ```
 
-| Dimension | Type | Range / choices |
-| :--- | :--- | :--- |
-| `colsample_bytree` | Float | 0.3 to 1.0 (also `max_features` for RandomForest / ExtraTrees) |
-| `fe_strategy` | Categorical | `none`, `stats`, `interactions` |
-| `learning_rate` | Float, log scale | 0.01 to 0.3 |
-| `max_depth` | Integer | 3 to 10 |
-| `model_type` | Categorical | `XGBoost`, `RandomForest`, `LightGBM`, `ExtraTrees` |
-| `n_estimators` | Integer | 50 to 500 |
-| `reg_alpha` | Float | 0.0 to 10.0 |
-| `subsample` | Float | 0.5 to 1.0 |
+### Dimensions:
+* `model_type` (Categorical): `['XGBoost', 'RandomForest', 'LightGBM', 'ExtraTrees']`
+* `fe_strategy` (Categorical): `['none', 'stats', 'interactions']`
+* `learning_rate` (UniformFloat, log): `[0.01, 0.3]`
+* `n_estimators` (UniformInteger): `[50, 500]`
+* `max_depth` (UniformInteger): `[3, 10]`
+* `subsample` (UniformFloat): `[0.5, 1.0]`
+* `colsample_bytree` (UniformFloat): `[0.3, 1.0]`
+* `reg_alpha` (UniformFloat): `[0.0, 10.0]`
 
-ConfigSpace orders the dimensions alphabetically, as above; position $i$ of every latent vector is always the same hyperparameter.
+---
 
-## Decoding a Latent Vector
+## 2. `get_image_nas_search_space()`
+
+Defines the Neural Architecture Search space for PyTorch CNNs:
 
 ```python
-from evosynth.core.decoding import decode_vector_to_dict
+from evosynth.search_spaces.nas import get_image_nas_search_space
 
-params = decode_vector_to_dict(vector, space)   # vector: 8 floats in [0, 1]
-# {'colsample_bytree': 0.71, 'fe_strategy': 'interactions', 'learning_rate': 0.042, ...}
+space = get_image_nas_search_space()
 ```
 
-Floats are scaled linearly (or logarithmically) to their bounds, integers are scaled and rounded, and categoricals use equal bins: with $k$ choices, choice index $= \min(\lfloor z \cdot k \rfloor, k - 1)$.
+### Dimensions:
+* `conv1_channels` (Categorical): `[16, 32, 64]`
+* `conv2_channels` (Categorical): `[32, 64, 128]`
+* `fc_units` (Categorical): `[64, 128, 256]`
+* `dropout_rate` (UniformFloat): `[0.0, 0.5]`
+* `learning_rate` (UniformFloat, log): `[1e-4, 1e-1]`
+* `optimizer` (Categorical): `['Adam', 'SGD', 'RMSprop']`
+* `activation` (Categorical): `['relu', 'leaky_relu']`
 
-The number of dimensions, `len(list(space.keys()))`, is what the Meta-Engine uses to size every random vector in the population.
+---
 
-## Other Spaces
+## 3. `get_dummy_search_space()`
 
-- **Neural Architecture Search:** `evosynth.search_spaces.nas.get_image_nas_search_space()`: convolution channels, fully connected units, dropout, learning rate, optimizer and activation for a PyTorch CNN (7 dimensions).
-- **Toy space:** `evosynth.search_spaces.toy.get_dummy_search_space()`: a 4-dimensional space used with a fast synthetic objective to test the engine.
+A small toy space (`learning_rate`, `num_layers`, `optimizer`, `dropout`) used with `DummyObjectiveFunction` for fast engine tests.
+
+```python
+from evosynth.search_spaces.toy import get_dummy_search_space
+```

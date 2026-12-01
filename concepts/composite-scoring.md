@@ -1,36 +1,43 @@
 # Composite Scoring Engine
 
-When the UCB1 Multi-Armed Bandit is deciding which algorithm to reward, looking purely at the "Best Accuracy" is fundamentally flawed.
+## Beyond Raw Accuracy
 
-If Algorithm A finds a 98% accuracy after a long time, and Algorithm B finds 97.9% in a fraction of the evaluation time, which one is better? If Algorithm C has collapsed into a local minimum and hasn't improved in many iterations, should it be rewarded?
+A naive meta-optimizer would judge algorithms only by their best accuracy so far. That fails in two ways:
+* An algorithm can hold one lucky high score while its population has collapsed and stopped improving.
+* An algorithm can be improving quickly from a lower starting point and be discarded before it catches up.
 
-To fix this, EvoSynth scores algorithms with a **5-Metric Composite Score**.
+EvoSynth therefore scores every island with five metrics and combines them into one **composite score**, which the [UCB1 bandit](./meta-optimizer.md) then uses for every promotion and SWAP decision.
 
-## The Metrics
+---
 
-At every scoring call (after the Tier 1 competition and at every Tier 2 checkpoint), the `CompositeScoringEngine` measures each algorithm's island:
+## The Five Metrics
 
-### 1. Fitness ($w=0.30$)
-The best score in the island, in the dataset's metric (accuracy or ROC AUC).
+The metrics are measured at every scoring call (after Tier 1, and at every Tier 2 checkpoint), per island:
 
-### 2. Speed ($w=0.25$)
-How much the algorithm's best score improved since its last scoring call. Algorithms that are actively climbing are rewarded over algorithms that are stagnating, even if their fitness is slightly lower.
+| Metric | Definition | What it rewards |
+| :--- | :--- | :--- |
+| **Fitness** $F$ | Best score in the island (the dataset's metric, in %) | Being good now |
+| **Speed** $S$ | $\max(\text{best}_t - \text{best}_{t-1},\ 0)$: improvement of the family's best since its last scoring call | Making progress |
+| **Efficiency** $E$ | $S$ divided by the seconds of evaluation time spent on that family since its last scoring call | Progress per unit of compute |
+| **Diversity** $D$ | Mean pairwise Euclidean distance between the island's latent vectors, divided by $\sqrt{d}$ (so $D \in [0, 1]$) | Still exploring, not collapsed |
+| **Trend** $T$ | Least-squares slope of the family's best over its last 3 scoring calls | Sustained momentum |
 
-### 3. Efficiency ($w=0.15$)
-That improvement divided by the seconds of evaluation time the algorithm used since its last scoring call: progress per unit of compute.
+Diversity is measured in the search space itself, on the configurations, not on their scores: two configurations with the same accuracy but very different hyperparameters count as diverse.
 
-### 4. Diversity ($w=0.15$)
-The mean pairwise distance between the island's configurations in the latent space, divided by $\sqrt{d}$. Algorithms that are still exploring are rewarded, which discourages premature convergence.
+---
 
-### 5. Trend ($w=0.15$)
-The slope of the algorithm's best score over its last 3 scoring calls: sustained momentum rather than one lucky jump.
+## Normalisation and Weights
 
-## Normalization and Aggregation
+Each metric is min-max normalised across the islands scored together, so every metric lies in $[0, 1]$ and the best island on a metric gets 1. When all islands tie on a metric, each gets 0.5. The composite is a weighted sum:
 
-At each scoring call, the engine computes these 5 metrics for all active islands and min-max normalizes each metric across them (a metric on which all islands tie gives each 0.5).
+$$\text{composite}_i = 0.30\,F_i + 0.25\,S_i + 0.15\,E_i + 0.15\,D_i + 0.15\,T_i$$
 
-Finally, it computes the weighted sum:
+The weights live in `settings/engine.toml` (`[composite]`) and must sum to 1. Because the score is relative to the islands scored at the same moment, it compares algorithms against each other; it is not an absolute quality measure.
 
-$Score = (0.30 * Fitness) + (0.25 * Speed) + (0.15 * Efficiency) + (0.15 * Diversity) + (0.15 * Trend)$
+The composite then enters the [UCB1 formula](./meta-optimizer.md#ucb1-formulation), which adds an exploration bonus for families that have used fewer evaluations.
 
-This $Score$ is what is fed into the UCB1 Bandit, which adds an exploration bonus and ranks the algorithms for every promotion and SWAP decision. The weights are settings (`[composite]` in `settings/engine.toml`).
+## Changes in v3
+
+* **Efficiency per unit of cost.** Efficiency is the improvement per unit of the evaluator's reported cost when it has one (on the surrogate benchmark: the predicted training seconds), otherwise per evaluation-second.
+* **Rank normalisation.** With `[composite] normalisation = "rank"`, each metric is replaced by its rank among the islands scored together, scaled to 0–1 (ties share their average rank), so one extreme value cannot squeeze the others together. On the benchmark it made no significant difference.
+* **Cost-aware reward.** The composite can be divided by each optimizer's relative cost per evaluation before the bandit uses it; see [Meta-Optimizer](./meta-optimizer.md).

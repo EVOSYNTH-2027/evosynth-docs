@@ -1,67 +1,45 @@
 # Adding a New Optimizer
 
-EvoSynth's decoupled architecture makes it easy to add entirely new optimization algorithms without touching the machine learning code.
+EvoSynth's modular design makes integrating new nature-inspired or metaheuristic optimizers straightforward.
 
-Because of the **Universal Latent Space**, your new algorithm only needs to know how to mutate a vector of floats between $0.0$ and $1.0$.
+---
 
-## The `BaseOptimizer` Interface
+## The Ask / Tell Contract
 
-To add a new algorithm, create a new file in `src/evosynth/optimizers/` (e.g., `my_optimizer.py`).
-Your class must inherit from `BaseOptimizer` and implement the following interface:
+Every worker optimizer subclasses `BaseOptimizer` (`src/evosynth/optimizers/base.py`) and implements the **Ask / Tell** interface. `BaseOptimizer` gives it `self.dimensions`, `self.population` and its own seeded random generator `self.rng`; use `self.rng` for all randomness (never `np.random`), so runs stay reproducible from `run.seed`.
 
 ```python
 from evosynth.optimizers.base import BaseOptimizer
 
 
-class MyNewOptimizer(BaseOptimizer):
-    # BaseOptimizer.__init__(search_space, pop_size, rng) sets self.dimensions,
-    # self.population and self.rng (this optimizer's own seeded random generator).
+class CustomOptimizer(BaseOptimizer):
+    def ask(self, n):
+        """Return `n` candidate vectors in [0, 1]^d."""
+        return [self.rng.random(self.dimensions) for _ in range(n)]
 
-    def ask(self, num_samples):
-        """
-        Return `num_samples` new vectors (numpy arrays) to be evaluated by the Meta-Engine.
-        Every value must be in the range [0.0, 1.0]. Use self.rng for all randomness,
-        so a run is reproducible from its seed.
-        """
-        return [self.rng.random(self.dimensions) for _ in range(num_samples)]
+    def tell(self, individuals):
+        """Ingest evaluated individuals (ind.fitness set) and update the optimizer's state."""
+        self.population = sorted(self.population + list(individuals),
+                                 key=lambda i: i.fitness, reverse=True)[:self.pop_size]
 
-    def tell(self, evaluated_individuals):
-        """
-        The Meta-Engine returns Individuals for the vectors you proposed in ask(),
-        now with their .fitness values populated.
-
-        Update your algorithm's internal state (e.g., velocity, covariance) here.
-        """
-        ...
-
-    def inject(self, individuals):
-        """
-        Optional. The Meta-Engine is placing already-evaluated individuals into your
-        population (elites from the partner island, or fresh random configurations
-        when your island stagnates). The default replaces your worst members; override
-        it if your algorithm keeps extra state (PSO resets particles, CMA-ES restarts).
-        """
-        super().inject(individuals)
+    # Optional: BaseOptimizer.inject(individuals) replaces the worst members (random injection,
+    # elite sharing). Override it if the optimizer keeps internal search state, as PSO (particles)
+    # and CMA-ES (its distribution) do.
 ```
 
-Put the algorithm's constants (rates, coefficients) in `settings/optimizers.toml` and read them with `evosynth.config.get_settings()`.
+---
 
-## The Ask/Tell Paradigm
+## Registering in the Controller
 
-Notice that your algorithm does **not** call the evaluator itself.
+1. Save your optimizer in `src/evosynth/optimizers/custom_opt.py` (put its constants in `settings/optimizers.toml`).
+2. In [`src/evosynth/engine/controller.py`](https://github.com/paarthureddy/EvoSynth/blob/main/src/evosynth/engine/controller.py):
+   ```python
+   from evosynth.optimizers.custom_opt import CustomOptimizer
 
-It yields proposed solutions via `ask()`. The Meta-Engine evaluates them (in parallel threads) and returns them via `tell()`. This design is what allows the controller to score algorithms against each other, swap them between tiers, and inject elites mid-flight.
-
-## Registering the Optimizer
-
-Once your class is written, add it to the optimizer factory in `src/evosynth/engine/controller.py`:
-
-```python
-from evosynth.optimizers.my_optimizer import MyNewOptimizer
-
-def _make_optimizer(algo_key, space, pop_size, rng=None):
-    ...
-    if algo_key == 'MYOPT': return MyNewOptimizer(space, pop_size, rng=rng)
-```
-
-Then add `'MYOPT'` to the controller's per-family bookkeeping (`algo_evals`, `cooldowns`, `_algo_stats`). Tier 1 currently has one island for each of the four families, so a fifth family also needs a fifth Tier 1 island.
+   def _make_optimizer(algo_key, space, pop_size, rng=None):
+       if algo_key == 'GA': return GeneticAlgorithm(space, pop_size, rng=rng)
+       ...
+       if algo_key == 'CUSTOM': return CustomOptimizer(space, pop_size, rng=rng)
+       raise ValueError(f"Unknown algo: {algo_key}")
+   ```
+3. Add `'CUSTOM'` to `self.algo_evals`, `self.cooldowns` and `self._algo_stats` in `DynamicOptimizer.__init__`. Tier 1 currently runs exactly four islands (one per family), so a fifth family also needs the island count in the tier split (`TierManager(n_islands=...)`) and the Tier 1 share to be raised accordingly.

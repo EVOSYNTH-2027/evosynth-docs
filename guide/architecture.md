@@ -1,39 +1,71 @@
 # System Architecture
 
-EvoSynth is built on a heavily decoupled, three-layer architecture. This ensures that the mathematical optimization algorithms are completely isolated from the machine learning evaluation logic, making the system highly extensible.
+EvoSynth is structured into three clean, decoupled architectural layers.
 
 ![EvoSynth system architecture: search space and evaluation, the portfolio controller in island or shared-population mode, credit assignment with the UCB1 bandit, and selection and output](/arch_v3.png)
 
 *The system end to end. (1) Configurations are vectors in [0,1]<sup>d</sup>; the evaluator returns a score and a cost, and N random vectors form the initial population. (2) The portfolio controller runs GA, PSO, DE and CMA-ES either as islands in two tiers, with promotion, swaps, rollback and elite exchange, or on one shared population (AMALGAM-style). (3) Per-optimizer statistics give a composite or cost-aware reward and a UCB1 score that decides the allocation. (4) The best candidates are confirmed before the final pick, which is refitted once and scored once on held-out rows.*
 
-## The Three Layers
+In code, the layers are:
 
-### 1. The Core Evaluator Layer (`src/evosynth/core`, `search_spaces`, `evaluators`, `datasets`)
-This layer is responsible for defining what we are optimizing and how to score it.
-- **Search Space:** Maps categorical, integer, and float hyperparameters to the Universal Latent Space $[0, 1]$.
-- **Datasets:** A registry of real datasets (e.g. Covertype, HIGGS, Adult). Each has fixed held-out test rows that no search sees, and its own metric (accuracy or ROC AUC).
-- **Evaluators:** Takes a decoded hyperparameter configuration, trains a machine learning model (e.g., XGBoost on the Covertype search rows), and returns its score via $k$-fold cross-validation.
-- **Individual:** The foundational data structure representing a single "solution" (vector) moving through the space.
+```text
+EvoSynth System Architecture
+┌────────────────────────────────────────────────────────────────────────┐
+│                        Meta-Control Layer                              │
+│  • DynamicOptimizer (Controller)                                       │
+│  • UCB1 Multi-Armed Bandit Controller                                  │
+│  • Composite Scoring Engine (Fitness, Speed, Efficiency, Diversity,    │
+│    Trend)                                                              │
+│  • Tier Manager (stratified split, pairwise elite sharing)             │
+└──────────────────────────────────┬─────────────────────────────────────┘
+                                   │ Ask / Tell Iteration Loops
+┌──────────────────────────────────▼─────────────────────────────────────┐
+│                      Worker Optimizer Layer                            │
+│  • GeneticAlgorithm (GA)            • DifferentialEvolution (DE)       │
+│  • ParticleSwarm (PSO)              • CMAESOptimizer (CMA-ES)          │
+└──────────────────────────────────┬─────────────────────────────────────┘
+                                   │ Parallel Vector Evaluation
+┌──────────────────────────────────▼─────────────────────────────────────┐
+│                     Evaluation & Search Space Layer                    │
+│  • Universal Latent Space Continuous Mapper ([0, 1]^n)                 │
+│  • TabularEvaluator (XGBoost, LightGBM, RandomForest, ExtraTrees)      │
+│  • ImageCNNEvaluator (PyTorch CNN Neural Architecture Search)          │
+└────────────────────────────────────────────────────────────────────────┘
+```
 
-### 2. The Meta-Engine Layer (`src/evosynth/engine`)
-The brains of EvoSynth. It orchestrates the algorithms, allocates budget, and manages the population.
-- **DynamicOptimizer:** The main loop that initializes the algorithms and controls the flow of time (iterations/evaluations).
-- **UCB1 Bandit:** The bandit that observes algorithm performance through the composite score and decides which algorithms are promoted to Tier 2 and when they are swapped, using the Upper Confidence Bound formula.
-- **Tier Manager:** Splits the initial population into the Tier 1 islands and the Tier 2 reserve (stratified by fitness rank) and runs the elite exchange between the two Tier 2 islands.
-- **EventReporter:** Serialises the engine's decisions and scores into events, writes them to the run's `events.jsonl`, and fires them over HTTP to the API server asynchronously.
+---
 
-### 3. The Worker Optimizers (`src/evosynth/optimizers`)
-The mathematical worker bees. These algorithms have no concept of "Machine Learning" or "Hyperparameters." They simply receive $[0, 1]$ vectors, mathematically mutate them, and ask the Meta-Engine to evaluate them.
-- **Genetic Algorithm (GA)**
-- **Particle Swarm Optimization (PSO)**
-- **Differential Evolution (DE)**
-- **CMA-ES**
+## 1. Meta-Control Layer (`src/evosynth/engine`)
 
-## Telemetry Flow (End-to-End)
+* **`DynamicOptimizer`:** Coordinates the run: initial population, stratified tier split, Tier 1 competition, promotion, Tier 2 checkpoints (SWAP, rollback, injection, elite sharing). It records every scoring call (`scoring_history`) and every decision (`decisions`).
+* **`UCB1Bandit`:** Implements the Upper Confidence Bound algorithm:
+  $$UCB1_i = \bar{X}_i + c \cdot \sqrt{\frac{\ln N}{n_i}}$$
+  Where $\bar{X}_i$ is the composite score, $N$ is total evaluations used, $n_i$ is evaluations granted to arm $i$, and $c = 0.1$. Its ranking decides promotion and SWAP.
+* **`CompositeScoringEngine`:** Scores every island on 5 min-max normalised metrics (see [Composite Scoring](../concepts/composite-scoring.md)):
+  $$\text{Composite} = 0.30\,\text{Fitness} + 0.25\,\text{Speed} + 0.15\,\text{Efficiency} + 0.15\,\text{Diversity} + 0.15\,\text{Trend}$$
+* **`TierManager`:** Splits the initial population (40% to four Tier 1 islands, 60% to two reserve groups, stratified by fitness rank) and performs pairwise elite sharing between the two Tier 2 islands.
+* **`SharedPopulationController`** (`engine/shared.py`): the shared-population mode. One population is shared by all four optimizers; each generation they create offspring in shares set by the bandit, the best survive, and each optimizer's credit is the share of its offspring that survived ([Cooperative Co-evolution](../concepts/cooperative-coevolution.md)). `make_controller` returns it when `[engine] population_mode = "shared"`, and `DynamicOptimizer` otherwise.
+* **Reward options:** the bandit's reward is the composite, or with `[bandit] reward = "composite_per_cost"` the composite divided by the optimizer's relative cost per evaluation ([Meta-Optimizer](../concepts/meta-optimizer.md)); the composite's metrics are min-max or rank normalised.
 
-The observability pipeline is designed to be completely non-blocking for the ML training loop:
+---
 
-1. The **Meta-Engine** makes a decision (e.g., "Swapping PSO with GA").
-2. The **EventReporter** intercepts this, wraps it in JSON, and spawns a daemon thread to `POST /event`.
-3. The **FastAPI Server** (started with `evosynth serve`, `src/evosynth/telemetry/server.py`) receives the event and pushes it to an `asyncio.Queue`.
-4. The **React Dashboard** receives the event instantly via a Server-Sent Events (SSE) `GET /stream` connection and visually updates the UI.
+## 2. Worker Optimizer Layer (`src/evosynth/optimizers`)
+
+All optimizers conform to a decoupled **Ask / Tell** interface:
+* `ask(n)`: Generates $n$ candidate latent vectors $\mathbf{z} \in [0, 1]^d$.
+* `tell(individuals)`: Ingests evaluated candidate solutions with their fitness scores to update internal populations, velocity vectors, or covariance matrices.
+* `inject(individuals)`: Replaces the worst members with already-evaluated individuals (random injection, elite sharing) and keeps the optimizer's internal state consistent.
+
+Nevergrad's NGOpt, DE, PSO and CMA (`optimizers/external.py`) follow the same shape, but they are **baselines** for comparison, not members of the portfolio.
+
+Each optimizer draws all randomness from its own seeded generator, so a run is reproducible from `run.seed`.
+
+---
+
+## 3. Evaluator & Search Space Layer (`src/evosynth/core`, `evaluators`, `search_spaces`)
+
+* **Universal Latent Space:** Maps mixed categorical, integer, and log-scale continuous parameters into a unified $[0, 1]^d$ hypercube.
+* **Asynchronous Parallelism:** Evaluates candidate configurations across multi-core workers via `concurrent.futures.ThreadPoolExecutor`.
+* **Early Stopping:** XGBoost and LightGBM stop after 10 rounds without improvement on a slice of the *training* fold; the scored fold is never used for early stopping.
+* **Fixed splits:** Every dataset's held-out test rows are split off first; the search cross-validates on search rows, and the selected configuration is refitted on train rows and scored once on the test rows.
+* **Surrogate benchmark** (`src/evosynth/benchmarks`): `BenchmarkProblem` stands in for the tabular evaluator with the same interface. It wraps a YAHPO Gym surrogate, adds noise calibrated on real data to give the search score, keeps the noise-free prediction as the test score, and reports the predicted training time as the cost of each evaluation.
